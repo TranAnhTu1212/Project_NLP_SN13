@@ -34,9 +34,9 @@ Mở http://localhost:8501.
    - **File .jsonl (định dạng diff.jsonl)**: upload file hoặc dán nội dung. Mỗi dòng:
      `{"post_id": "UzpfSTEw...", "label": "<caption bài viết>", "images": ["https://scontent...jpg", ...]}`
      — file mẫu: `sample/sample_input.jsonl` (3 dòng đầu của file được giao). Chọn khoảng bản ghi.
-2. Bấm **▶️ Chạy Yêu cầu 1**. Mỗi ảnh hiện: ảnh vẽ box `ground_truth` (bật/tắt xem box OCR gốc), `percentage`, `verify`, caption, label sạch, bảng `ground_truth` từng dòng (kèm chữ OCR và nguồn chữ), bản ghi JSON.
-3. Tab **🏷️ Xem / sửa kết quả**: bảng tổng hợp các lần chạy, tải `result.jsonl` / CSV, sửa chữ `ground_truth` và lưu.
-4. Thanh bên: model đang dùng, bật/tắt hiệu đính bằng model, chỉ xử lý ảnh đầu tiên của mỗi bài.
+2. Bấm **▶️ Chạy Yêu cầu 1** (tối đa 10 link / bản ghi mỗi lần; nghỉ giữa các bài theo ô ở thanh bên, mặc định 5 giây). Mỗi ảnh hiện: ảnh vẽ box `ground_truth` (bật/tắt xem box OCR gốc), `percentage`, `verify`, caption, label sạch, bảng `ground_truth` từng dòng (kèm chữ OCR và nguồn chữ), bản ghi JSON.
+3. Tab **🏷️ Xem / sửa kết quả**: bảng tổng hợp các lần chạy, tải `result.jsonl` / CSV, sửa `label` và chữ `ground_truth` rồi lưu (sửa `label` thì `percentage` / `verify` được tính lại).
+4. Thanh bên: model đang dùng, bật/tắt hiệu đính bằng model, chỉ xử lý ảnh đầu tiên của mỗi bài, số giây nghỉ giữa các bài.
 
 Mỗi lần chạy lưu ở `data/runs/<tên>/`: `input.jsonl`, `result.jsonl` (đúng định dạng đề), `details.jsonl` (chữ OCR gốc, nguồn chữ, lỗi nếu có).
 
@@ -90,6 +90,8 @@ requirements.txt, .env.example
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | key và model Gemini |
 | `REFINE_WITH_MODEL` | `1` = gọi model lần 2 cho dòng chưa khớp caption |
 | `APP_PASSWORD` | mật khẩu vào web (để trống = không cần) |
+| `MAX_POSTS` | số link / bản ghi tối đa mỗi lần chạy (mặc định 10) |
+| `POST_DELAY` | số giây nghỉ giữa các bài mặc định ở thanh bên (5) |
 
 ## 8. Tham khảo
 

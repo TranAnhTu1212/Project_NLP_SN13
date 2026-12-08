@@ -26,3 +26,5 @@ REQUEST_TIMEOUT = int(os.getenv("API_REQUEST_TIMEOUT", "120"))
 MAX_RETRIES = 3
 
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")
+MAX_POSTS = int(os.getenv("MAX_POSTS", "10"))
+POST_DELAY = int(os.getenv("POST_DELAY", "5"))

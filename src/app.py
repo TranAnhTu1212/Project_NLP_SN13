@@ -2,6 +2,7 @@ import ast
 import hmac
 import json
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -12,20 +13,20 @@ from PIL import Image, ImageDraw
 import config
 from common import clean_label
 from fb_post import fetch_images, post_from_link, record_url
-from ground_truth import process_image
+from ground_truth import percentage, process_image
 from ocr import default_api, model_name
 
 RESULT_NAME = "result.jsonl"
 DETAIL_NAME = "details.jsonl"
 INPUT_NAME = "input.jsonl"
 
-st.set_page_config(page_title="SN13 - Yêu cầu 1", page_icon="📜", layout="wide")
+st.set_page_config(page_title="SN13 - YC1", page_icon="📜", layout="wide")
 
 
 def require_password():
     if not config.APP_PASSWORD or st.session_state.get("authed"):
         return
-    st.title("🔒 SN13 - Yêu cầu 1")
+    st.title("🔒 SN13 - YC1")
     entered = st.text_input("Mật khẩu", type="password")
     if st.button("Vào", type="primary") or entered:
         if hmac.compare_digest(entered, config.APP_PASSWORD):
@@ -130,7 +131,7 @@ def draw_boxes(path, boxes, color):
     return image
 
 
-def show_result(result, detail, key):
+def show_result(result, detail):
     with st.container(border=True):
         verify = "✅ verify = true" if result["verify"] else "⚠️ verify = false"
         st.markdown(f"**Dòng {detail.get('line')} · ảnh {detail.get('k')}** — `{Path(result['image']).name}` — "
@@ -139,10 +140,8 @@ def show_result(result, detail, key):
         with left:
             path = image_path(result)
             if path.exists():
-                show_ocr = st.toggle("Hiện box OCR gốc (đỏ) thay cho ground_truth (tím)", key=f"ocr_{key}")
-                boxes = [item["box"] for item in detail.get("ocr", [])] if show_ocr else \
-                    [gt["bounding_box"] for gt in result["ground_truth"]]
-                st.image(draw_boxes(path, boxes, "red" if show_ocr else "magenta"), width="stretch")
+                boxes = [gt["bounding_box"] for gt in result["ground_truth"]]
+                st.image(draw_boxes(path, boxes, "magenta"), width="stretch")
         with right:
             c1, c2 = st.columns(2)
             c1.metric("percentage", f"{result['percentage']}%")
@@ -165,12 +164,23 @@ def show_result(result, detail, key):
                 st.json(result)
 
 
+def error_text(error):
+    if error.get("k"):
+        where = f"Dòng {error.get('line')} ảnh {error['k']}"
+    else:
+        where = error.get("url") or f"Dòng {error.get('line')}"
+    return f"{where}: {error['error']}"
+
+
 def run_records(records, run_dir, from_links=False):
     api = default_api()
     refine_with_model, first_only = st.session_state["refine_with_model"], st.session_state["first_only"]
+    delay = st.session_state["post_delay"]
     progress, status = st.progress(0.0), st.empty()
-    shown = []
     for index, record in enumerate(records, 1):
+        if index > 1 and delay > 0:
+            status.write(f"💤 Nghỉ {delay} giây trước link tiếp theo…")
+            time.sleep(delay)
         status.write(f"⏳ [{index}/{len(records)}] {record['url']}")
         if from_links:
             try:
@@ -202,26 +212,52 @@ def run_records(records, run_dir, from_links=False):
             detail.update(image=result["image"], ocr=extra["ocr"], lines=extra["lines"])
             append_jsonl(run_dir / RESULT_NAME, result)
             append_jsonl(run_dir / DETAIL_NAME, detail)
-            show_result(result, detail, f"live_{len(shown)}")
-            shown.append(result)
+            show_result(result, detail)
         progress.progress(index / len(records))
-    passed = sum(r["verify"] for r in shown)
-    status.success(f"🎉 Xong: {len(shown)} ảnh, verify = true: {passed} → `{run_dir.name}`")
-    st.session_state["view_run"] = run_dir.name
+    st.session_state["last_run"] = st.session_state["view_run"] = run_dir.name
+    st.rerun()
 
 
 def start_run(records, run_name, from_links=False):
     if not default_api()["key"]:
         st.error("Chưa cấu hình API key (file .env hoặc Secrets trên Streamlit Cloud).")
         return
+    kind = "link" if from_links else "bản ghi"
+    st.session_state["run_note"] = ""
+    if len(records) > config.MAX_POSTS:
+        st.session_state["run_note"] = (f"Mỗi lần chạy tối đa {config.MAX_POSTS} {kind} — "
+                                        f"đã chỉ chạy {config.MAX_POSTS} {kind} đầu (có {len(records)}).")
+        st.warning(st.session_state["run_note"])
+        records = records[:config.MAX_POSTS]
     run_dir = new_run_dir(run_name or datetime.now().strftime("run_%Y%m%d_%H%M%S"))
-    st.info(f"📁 Lần chạy `{run_dir.name}` — {len(records)} {'link' if from_links else 'bản ghi'}")
+    st.info(f"📁 Lần chạy `{run_dir.name}` — {len(records)} {kind}")
     run_records(records, run_dir, from_links)
 
 
+def show_last_run():
+    name = st.session_state.get("last_run")
+    if not name or not (config.RUNS_DIR / name).exists():
+        return
+    run_dir = config.RUNS_DIR / name
+    results = read_jsonl(run_dir / RESULT_NAME)
+    all_details = read_jsonl(run_dir / DETAIL_NAME)
+    details = {d.get("image"): d for d in all_details if d.get("image")}
+    errors = [d for d in all_details if d.get("error")]
+    st.divider()
+    if st.session_state.get("run_note"):
+        st.warning(st.session_state["run_note"])
+    passed = sum(r["verify"] for r in results)
+    (st.success if results else st.warning)(
+        f"🎉 Lần chạy `{name}`: {len(results)} ảnh, verify = true: {passed}, lỗi: {len(errors)}")
+    for error in errors:
+        st.error(error_text(error))
+    for index, result in enumerate(results):
+        show_result(result, details.get(result["image"], {}))
+
+
 def input_links():
-    st.caption("Mỗi dòng một link bài viết công khai. Caption lấy từ phần mô tả xem trước của bài "
-               "(bài dài có thể bị cắt bớt).")
+    st.caption(f"Mỗi dòng một link bài viết công khai, tối đa {config.MAX_POSTS} link mỗi lần chạy. "
+               "Caption lấy từ phần mô tả xem trước của bài (bài dài có thể bị cắt bớt).")
     with st.form("link_form"):
         text = st.text_area("Link bài viết Facebook", height=150,
                             placeholder="https://www.facebook.com/groups/1792625541124212/posts/2800684760318280/")
@@ -239,30 +275,33 @@ def input_links():
 
 
 def input_jsonl():
-    st.caption('Mỗi dòng: {"post_id": "...", "label": "<caption>", "images": ["<link ảnh>", ...]} '
-               "— giống file diff.jsonl được giao. Link ảnh cũ hết hạn thì app tự lấy ảnh qua url bài viết.")
+    st.caption('Định dạng mỗi dòng (giống file diff.jsonl): '
+               '`{"post_id": "...", "label": "<caption>", "images": ["<link ảnh>", ...]}` — '
+               f"tối đa {config.MAX_POSTS} bản ghi mỗi lần chạy.")
     uploaded = st.file_uploader("Upload file .jsonl", type=["jsonl", "json", "txt"])
     pasted = st.text_area("…hoặc dán nội dung jsonl vào đây", height=120)
     text = uploaded.getvalue().decode("utf-8-sig", errors="ignore") if uploaded else pasted
     records, errors = parse_records(text)
     for error in errors[:10]:
         st.warning(error)
-    if not records:
-        st.info("Chưa có bản ghi hợp lệ.")
-        return
-    preview = pd.DataFrame([{
-        "dòng": r["line"], "url": r["url"], "caption": r.get("label", "")[:60].replace("\n", " "),
-        "label sạch (số chữ)": len(clean_label(r.get("label", ""))), "số ảnh": len(r["images"]),
-    } for r in records])
-    st.dataframe(preview, hide_index=True, width="stretch",
-                 column_config={"url": st.column_config.LinkColumn("url")})
+    if records:
+        preview = pd.DataFrame([{
+            "dòng": r["line"], "url": r["url"], "caption": r.get("label", "")[:60].replace("\n", " "),
+            "label sạch (số chữ)": len(clean_label(r.get("label", ""))), "số ảnh": len(r["images"]),
+        } for r in records])
+        st.dataframe(preview, hide_index=True, width="stretch",
+                     column_config={"url": st.column_config.LinkColumn("url")})
+    total = max(len(records), 1)
     with st.form("jsonl_form"):
         c1, c2, c3 = st.columns(3)
-        first = c1.number_input("Từ bản ghi thứ", 1, len(records), 1)
-        last = c2.number_input("Đến bản ghi thứ", 1, len(records), min(len(records), 5))
+        first = c1.number_input("Từ bản ghi thứ", 1, total, 1)
+        last = c2.number_input("Đến bản ghi thứ", 1, total, min(total, config.MAX_POSTS))
         run_name = c3.text_input("Tên lần chạy (để trống = theo thời gian)")
         submitted = st.form_submit_button("▶️ Chạy Yêu cầu 1", type="primary")
     if submitted:
+        if not records:
+            st.warning("Chưa có bản ghi hợp lệ — upload file hoặc dán nội dung jsonl.")
+            return
         chosen = records[int(first) - 1:int(last)]
         if not chosen:
             st.warning("Khoảng bản ghi không hợp lệ.")
@@ -276,16 +315,25 @@ def tab_run():
         input_links()
     else:
         input_jsonl()
+    show_last_run()
 
 
-def save_edits(run_dir, results, index, edited):
-    results[index]["ground_truth"] = [
+def save_edits(run_dir, results, index, label, edited, ocr_items):
+    result = results[index]
+    label = clean_label(label)
+    if label != result["label"]:
+        result["label"] = label
+        if ocr_items:
+            result["percentage"] = percentage(label, ocr_items)
+            result["verify"] = result["percentage"] > config.VERIFY_THRESHOLD
+    result["ground_truth"] = [
         {"text": clean_label(str(row["ground_truth"])), "bounding_box": json.loads(row["bounding_box"])}
         for row in edited.to_dict("records") if clean_label(str(row["ground_truth"]))
     ]
     with open(run_dir / RESULT_NAME, "w", encoding="utf-8") as f:
         for row in results:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return result
 
 
 def tab_view():
@@ -314,20 +362,34 @@ def tab_view():
     c2.download_button("⬇️ Tải bảng (CSV)", summary.to_csv(index=False).encode("utf-8-sig"),
                        file_name=f"{run_dir.name}.csv")
     for error in errors:
-        st.error(f"Dòng {error.get('line')} ảnh {error.get('k')}: {error['error']}")
+        st.error(error_text(error))
     for index, result in enumerate(results):
         detail = details.get(result["image"], {})
         with st.expander(f"{index + 1}. {Path(result['image']).name} — {result['percentage']}% — "
                          f"verify {str(result['verify']).lower()}", expanded=len(results) <= 2):
-            show_result(result, detail, f"view_{index}")
-            st.markdown("**Sửa ground_truth** (sửa chữ trong cột ground_truth rồi bấm lưu)")
+            show_result(result, detail)
+            flash = st.session_state.get("flash")
+            if flash and flash[0] == (run_dir.name, index):
+                st.success(flash[1])
+                st.session_state.pop("flash")
+            st.markdown("**Sửa label và ground_truth** (sửa rồi bấm lưu; chỉ giữ chữ Hán–Nôm)")
+            keys = {name: f"{name}_{run_dir.name}_{index}" for name in ("label", "edit", "save")}
+            label = st.text_area("label", result["label"], key=keys["label"], height=80)
             table = pd.DataFrame([{"ground_truth": gt["text"], "bounding_box": json.dumps(gt["bounding_box"])}
                                   for gt in result["ground_truth"]])
-            edited = st.data_editor(table, key=f"edit_{index}", hide_index=True, width="stretch",
+            edited = st.data_editor(table, key=keys["edit"], hide_index=True, width="stretch",
                                     disabled=["bounding_box"])
-            if st.button("💾 Lưu", key=f"save_{index}"):
-                save_edits(run_dir, results, index, edited)
-                st.success("Đã lưu vào result.jsonl")
+            if st.button("💾 Lưu", key=keys["save"]):
+                old_label = result["label"]
+                saved = save_edits(run_dir, results, index, label, edited, detail.get("ocr"))
+                message = "Đã lưu vào result.jsonl"
+                if saved["label"] != old_label:
+                    message += f" — label đổi nên tính lại percentage = {saved['percentage']}%, verify = " \
+                               f"{str(saved['verify']).lower()}"
+                st.session_state["flash"] = ((run_dir.name, index), message)
+                for name in ("label", "edit"):
+                    st.session_state.pop(keys[name], None)
+                st.rerun()
 
 
 require_password()
@@ -338,9 +400,11 @@ if not default_api()["key"]:
 st.session_state["refine_with_model"] = st.sidebar.checkbox(
     "Hiệu đính bằng model (gọi lần 2 cho dòng không khớp caption)", value=config.REFINE_WITH_MODEL)
 st.session_state["first_only"] = st.sidebar.checkbox("Chỉ xử lý ảnh đầu tiên của mỗi bài", value=False)
-st.sidebar.caption(f"Kết quả lưu ở `{config.RUNS_DIR}`")
+st.session_state["post_delay"] = st.sidebar.number_input(
+    "Nghỉ giữa các bài (giây)", min_value=0, max_value=60, value=config.POST_DELAY, step=1,
+    help="Thời gian chờ giữa hai link / bản ghi liên tiếp, để tránh bị Facebook chặn.")
 
-st.title("📜 SN13 — Yêu cầu 1: xác minh caption bằng OCR, tạo ground_truth")
+st.title("📜 SN13 - YC1")
 run_tab, view_tab = st.tabs(["🚀 Chạy", "🏷️ Xem / sửa kết quả"])
 with run_tab:
     tab_run()
