@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw
 import config
 from common import clean_label
 from fb_post import fetch_images, post_from_link, record_url
-from ground_truth import percentage, process_image
+from ground_truth import align_caption, box_text, from_pairs, gt_string, process_image, to_json
 from ocr import default_api, model_name
 
 RESULT_NAME = "result.jsonl"
@@ -107,7 +107,13 @@ def read_jsonl(path):
     if not path.exists():
         return []
     with open(path, encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
+        return [json.loads(line, object_pairs_hook=from_pairs) for line in f if line.strip()]
+
+
+def write_results(path, results):
+    with open(path, "w", encoding="utf-8") as f:
+        for row in results:
+            f.write(to_json(row) + "\n")
 
 
 def append_jsonl(path, row):
@@ -149,19 +155,21 @@ def show_result(result, detail):
             st.caption(verify + f" (ngưỡng > {config.VERIFY_THRESHOLD}%)")
             st.markdown("**Caption gốc**")
             st.text(detail.get("caption", "") or "(trống)")
-            st.markdown("**Label sạch**")
+            st.markdown("**label** (caption chỉ giữ chữ Hán–Nôm)")
             st.code(result["label"] or "(trống)", language=None)
+            st.markdown("**ground_truth**")
+            st.code(gt_string(result) or "(trống)", language=None)
             lines = detail.get("lines", [])
             if lines:
                 table = pd.DataFrame([{
                     "#": i + 1, "ground_truth": line["text"], "OCR": line.get("ocr", ""),
-                    "nguồn chữ": "caption" if line.get("from_caption") else "model",
+                    "nguồn chữ": line.get("source") or ("caption" if line.get("from_caption") else "model"),
                     "bounding_box": str(line["bounding_box"]),
                 } for i, line in enumerate(lines)])
                 st.markdown("**ground_truth từng dòng**")
                 st.dataframe(table, hide_index=True, width="stretch")
             with st.expander("Bản ghi JSON (định dạng Yêu cầu 1)"):
-                st.json(result)
+                st.code(to_json(result, indent=2), language="json")
 
 
 def error_text(error):
@@ -174,7 +182,7 @@ def error_text(error):
 
 def run_records(records, run_dir, from_links=False):
     api = default_api()
-    refine_with_model, first_only = st.session_state["refine_with_model"], st.session_state["first_only"]
+    refine_with_model = st.session_state["refine_with_model"]
     delay = st.session_state["post_delay"]
     progress, status = st.progress(0.0), st.empty()
     for index, record in enumerate(records, 1):
@@ -196,7 +204,7 @@ def run_records(records, run_dir, from_links=False):
             append_jsonl(run_dir / DETAIL_NAME, {"line": record["line"], "url": record["url"], "error": "không có ảnh"})
             progress.progress(index / len(records))
             continue
-        for item in fetch_images(record, first_only):
+        for item in fetch_images(record, first_only=True):
             detail = {"line": record["line"], "k": item["k"], "caption": record.get("label", ""),
                       "note": item["note"]}
             if not item["path"]:
@@ -210,7 +218,8 @@ def run_records(records, run_dir, from_links=False):
                 append_jsonl(run_dir / DETAIL_NAME, {**detail, "error": str(error)})
                 continue
             detail.update(image=result["image"], ocr=extra["ocr"], lines=extra["lines"])
-            append_jsonl(run_dir / RESULT_NAME, result)
+            with open(run_dir / RESULT_NAME, "a", encoding="utf-8") as f:
+                f.write(to_json(result) + "\n")
             append_jsonl(run_dir / DETAIL_NAME, detail)
             show_result(result, detail)
         progress.progress(index / len(records))
@@ -287,7 +296,7 @@ def input_jsonl():
     if records:
         preview = pd.DataFrame([{
             "dòng": r["line"], "url": r["url"], "caption": r.get("label", "")[:60].replace("\n", " "),
-            "label sạch (số chữ)": len(clean_label(r.get("label", ""))), "số ảnh": len(r["images"]),
+            "ground_truth (số chữ)": len(clean_label(r.get("label", ""))), "số ảnh": len(r["images"]),
         } for r in records])
         st.dataframe(preview, hide_index=True, width="stretch",
                      column_config={"url": st.column_config.LinkColumn("url")})
@@ -318,22 +327,37 @@ def tab_run():
     show_last_run()
 
 
-def save_edits(run_dir, results, index, label, edited, ocr_items):
+def save_edits(run_dir, results, index, label, text, edited, ocr_items):
     result = results[index]
-    label = clean_label(label)
-    if label != result["label"]:
+    shown, joined = gt_string(result), box_text(result)
+    label, text = clean_label(label), clean_label(text)
+    realigned = label != result["label"] and bool(ocr_items)
+    if realigned:
+        lines, score = align_caption(ocr_items, label)
+        result.update(label=label, percentage=score, verify=score > config.VERIFY_THRESHOLD,
+                      ground_truth=[{"text": line["text"], "bounding_box": line["bounding_box"]}
+                                    for line in lines if line["text"]])
+        details = read_jsonl(run_dir / DETAIL_NAME)
+        for detail in details:
+            if detail.get("image") == result["image"]:
+                detail["lines"] = lines
+        with open(run_dir / DETAIL_NAME, "w", encoding="utf-8") as f:
+            for row in details:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    else:
         result["label"] = label
-        if ocr_items:
-            result["percentage"] = percentage(label, ocr_items)
-            result["verify"] = result["percentage"] > config.VERIFY_THRESHOLD
-    result["ground_truth"] = [
-        {"text": clean_label(str(row["ground_truth"])), "bounding_box": json.loads(row["bounding_box"])}
-        for row in edited.to_dict("records") if clean_label(str(row["ground_truth"]))
-    ]
-    with open(run_dir / RESULT_NAME, "w", encoding="utf-8") as f:
-        for row in results:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
-    return result
+        result["ground_truth"] = [
+            {"text": clean_label(str(row["ground_truth"])), "bounding_box": json.loads(row["bounding_box"])}
+            for row in edited.to_dict("records") if clean_label(str(row["ground_truth"]))
+        ]
+    if text != shown:
+        result["ground_truth_text"] = text
+    elif shown == joined:
+        result.pop("ground_truth_text", None)
+    if result.get("ground_truth_text") == box_text(result):
+        result.pop("ground_truth_text")
+    write_results(run_dir / RESULT_NAME, results)
+    return result, realigned
 
 
 def tab_view():
@@ -352,7 +376,7 @@ def tab_view():
         return
     summary = pd.DataFrame([{
         "image": Path(r["image"]).name, "percentage": r["percentage"], "verify": r["verify"],
-        "label": r["label"][:60], "ground_truth": " | ".join(gt["text"] for gt in r["ground_truth"]),
+        "label": r["label"][:60], "ground_truth": gt_string(r)[:60],
         "url": r["url"],
     } for r in results])
     st.dataframe(summary, hide_index=True, width="stretch",
@@ -372,22 +396,24 @@ def tab_view():
             if flash and flash[0] == (run_dir.name, index):
                 st.success(flash[1])
                 st.session_state.pop("flash")
-            st.markdown("**Sửa label và ground_truth** (sửa rồi bấm lưu; chỉ giữ chữ Hán–Nôm)")
-            keys = {name: f"{name}_{run_dir.name}_{index}" for name in ("label", "edit", "save")}
+            st.markdown("**Sửa label, ground_truth và chữ từng box** (sửa rồi bấm lưu; chỉ giữ chữ Hán–Nôm)")
+            keys = {name: f"{name}_{run_dir.name}_{index}" for name in ("label", "text", "edit", "save")}
             label = st.text_area("label", result["label"], key=keys["label"], height=80)
+            text = st.text_area("ground_truth", gt_string(result), key=keys["text"], height=80,
+                                help="Để nguyên thì chuỗi này tự nối lại từ chữ các box bên dưới.")
             table = pd.DataFrame([{"ground_truth": gt["text"], "bounding_box": json.dumps(gt["bounding_box"])}
                                   for gt in result["ground_truth"]])
             edited = st.data_editor(table, key=keys["edit"], hide_index=True, width="stretch",
                                     disabled=["bounding_box"])
             if st.button("💾 Lưu", key=keys["save"]):
-                old_label = result["label"]
-                saved = save_edits(run_dir, results, index, label, edited, detail.get("ocr"))
+                saved, realigned = save_edits(run_dir, results, index, label, text, edited, detail.get("ocr"))
                 message = "Đã lưu vào result.jsonl"
-                if saved["label"] != old_label:
-                    message += f" — label đổi nên tính lại percentage = {saved['percentage']}%, verify = " \
-                               f"{str(saved['verify']).lower()}"
+                if realigned:
+                    message += (f" — label đổi nên dóng lại caption vào box: percentage = {saved['percentage']}%, "
+                                f"verify = {str(saved['verify']).lower()}; chữ từng box đã tạo lại, "
+                                "muốn sửa chữ thì sửa tiếp rồi lưu")
                 st.session_state["flash"] = ((run_dir.name, index), message)
-                for name in ("label", "edit"):
+                for name in ("label", "text", "edit"):
                     st.session_state.pop(keys[name], None)
                 st.rerun()
 
@@ -398,8 +424,7 @@ st.sidebar.write(f"API tìm box: **{config.OCR_PROVIDER}** (`{model_name()}`)")
 if not default_api()["key"]:
     st.sidebar.error("Chưa cấu hình API key (file .env hoặc Secrets)")
 st.session_state["refine_with_model"] = st.sidebar.checkbox(
-    "Hiệu đính bằng model (gọi lần 2 cho dòng không khớp caption)", value=config.REFINE_WITH_MODEL)
-st.session_state["first_only"] = st.sidebar.checkbox("Chỉ xử lý ảnh đầu tiên của mỗi bài", value=False)
+    "Hỏi model với box khớp một phần caption (tốn thêm lượt gọi API)", value=config.REFINE_WITH_MODEL)
 st.session_state["post_delay"] = st.sidebar.number_input(
     "Nghỉ giữa các bài (giây)", min_value=0, max_value=60, value=config.POST_DELAY, step=1,
     help="Thời gian chờ giữa hai link / bản ghi liên tiếp, để tránh bị Facebook chặn.")

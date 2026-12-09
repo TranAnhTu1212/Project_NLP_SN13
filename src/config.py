@@ -15,7 +15,9 @@ GROUP_ID = "549457308456387"
 VERIFY_THRESHOLD = 90
 
 OCR_PROVIDER = os.getenv("OCR_PROVIDER", "qwen")
-REFINE_WITH_MODEL = os.getenv("REFINE_WITH_MODEL", "1") == "1"
+REFINE_WITH_MODEL = os.getenv("REFINE_WITH_MODEL", "0") == "1"
+CAPTION_THRESHOLD = float(os.getenv("CAPTION_THRESHOLD", "0.85"))
+MIX_THRESHOLD = float(os.getenv("MIX_THRESHOLD", "0.5"))
 QWEN_API_KEY = os.getenv("DASHSCOPE_API_KEY", "")
 QWEN_MODEL = os.getenv("QWEN_MODEL", "qwen3-vl-plus")
 QWEN_URL = os.getenv("QWEN_URL", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions")

@@ -10,6 +10,7 @@ import requests
 from common import clean_label
 from config import (GEMINI_API_KEY, GEMINI_MODEL, GEMINI_URL, MAX_RETRIES, OCR_DIR, OCR_PROVIDER, QWEN_API_KEY,
                     QWEN_MODEL, QWEN_URL, REQUEST_TIMEOUT)
+from seals import drop_seals
 
 PROMPT_VERSION = "v2"
 BOX_FORMATS = {"qwen": ("bbox_2d", "[x1, y1, x2, y2]"), "gemini": ("box_2d", "[ymin, xmin, ymax, xmax]")}
@@ -37,6 +38,13 @@ Rules:
 Return only JSON in exactly this format:
 {{"lines": [{{"text": "...", "{key}": {order}}}]}}
 If there is no text, return {{"lines": []}}."""
+
+
+CHOOSE_PROMPT = """Look only at the text inside this region of the image: {key} = {box} (format {order}, coordinates normalized to 0-1000).
+Which transcription matches the characters actually written in that region?
+A: {ocr}
+B: {caption}
+Ignore the difference between traditional and simplified forms. Return only JSON: {{"answer": "A"}}, {{"answer": "B"}} or {{"answer": "none"}}."""
 
 
 class OcrError(Exception):
@@ -188,14 +196,25 @@ def detect_lines(image_path, width, height, api=None):
     prompt = DETECT_PROMPT.format(key=key, order=order)
     path = cache_dir(api) / f"{image_path.stem}.json"
     text = cached(path, api, lambda: ask(api, None, prompt, image_path, json_mode=True))
-    return reading_order(parse_lines(text, api["provider"]), width, height)
+    items = parse_lines(text, api["provider"])
+    try:
+        items = drop_seals(image_path, items)
+    except Exception:
+        pass
+    return reading_order(items, width, height)
 
 
-def refine_helper(image_path, api=None):
+def choose_text(image_path, box, ocr_text, caption_text, api=None):
     api = api or default_api()
-
-    def ask_model(system, user_text):
-        digest = hashlib.sha1(user_text.encode("utf-8")).hexdigest()[:10]
-        path = cache_dir(api) / f"{image_path.stem}.refine-{digest}.json"
-        return cached(path, api, lambda: ask(api, system, user_text, image_path))
-    return ask_model
+    provider = "gemini" if api["provider"] == "gemini" else "qwen"
+    key, order = BOX_FORMATS[provider]
+    shown = box if provider == "gemini" else [box[1], box[0], box[3], box[2]]
+    prompt = CHOOSE_PROMPT.format(key=key, order=order, box=shown, ocr=ocr_text, caption=caption_text)
+    digest = hashlib.sha1(prompt.encode("utf-8")).hexdigest()[:10]
+    path = cache_dir(api) / f"{image_path.stem}.choose-{digest}.json"
+    try:
+        text = cached(path, api, lambda: ask(api, None, prompt, image_path, json_mode=True))
+    except Exception:
+        return None
+    found = re.search(r'"answer"\s*:\s*"\s*([AB])\s*"', text or "", re.I)
+    return found.group(1).upper() if found else None
