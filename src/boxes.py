@@ -174,9 +174,56 @@ def split_lines(ink, item, vertical):
     return result
 
 
+def join_pieces(ink, items, directions):
+    """Model đôi khi tách một cột thành nhiều đoạn trên/dưới (vd tiêu đề 《飲酒》柳宗元 | 唐代): hai box dọc cùng làn,
+    bề ngang gần bằng nhau, cách nhau không quá 1,2 bề ngang, cùng màu nền, không có box hay đường kẻ (ô bảng) chen giữa
+    thì ghép lại."""
+    items, directions = list(items), list(directions)
+    joined = True
+    while joined:
+        joined = False
+        pixels = [ink.pixels(item["box"]) for item in items]
+        for i, j in ((i, j) for i in range(len(items)) for j in range(len(items)) if i != j):
+            if not (directions[i] and directions[j]) or not items[i]["text"] or not items[j]["text"]:
+                continue
+            a, b = pixels[i], pixels[j]
+            wa, wb = a[3] - a[1], b[3] - b[1]
+            gap = b[0] - a[2]
+            if min(wa, wb) < 0.6 * max(wa, wb) or min(a[3], b[3]) - max(a[1], b[1]) < 0.6 * min(wa, wb):
+                continue
+            if not -0.2 * max(wa, wb) <= gap <= 1.2 * max(wa, wb):
+                continue
+            lane = (min(a[2], b[0]), max(a[1], b[1]), max(a[2], b[0]), min(a[3], b[3]))
+            if any(k not in (i, j) and inside(lane, p) > 0.2 for k, p in enumerate(pixels)):
+                continue
+            rule_a, rule_b = ink.rule(*a), ink.rule(*b)
+            if rule_a is None or rule_b is None or rule_a[1] != rule_b[1]:
+                continue
+            paper_a, paper_b = ink.paper(rule_a, *a), ink.paper(rule_b, *b)
+            if paper_a is None or paper_b is None or abs(paper_a - paper_b) >= 35:
+                continue
+            band = ink.gray[max(0, lane[0] - 3):lane[2] + 3, lane[1]:lane[3]].astype(np.float64)
+            line = band < paper_a - 30 if rule_a[1] else band > paper_a + 30
+            if line.size and (line.mean(axis=1) >= 0.85).any():
+                continue
+            first, second = items[i], items[j]
+            box = [min(first["box"][0], second["box"][0]), min(first["box"][1], second["box"][1]),
+                   max(first["box"][2], second["box"][2]), max(first["box"][3], second["box"][3])]
+            origins = [x.get("origin") or x["box"] for x in (first, second)]
+            origin = [min(o[0] for o in origins), min(o[1] for o in origins),
+                      max(o[2] for o in origins), max(o[3] for o in origins)]
+            items[i] = {**first, "text": first["text"] + second["text"], "box": box, "origin": origin,
+                        "check": bool(first.get("check") or second.get("check"))}
+            del items[j], directions[j]
+            joined = True
+            break
+    return items, directions
+
+
 def fit_box(ink, item, vertical, others):
-    """Theo chiều đọc: cắt khoảng trống thừa ở hai đầu box, nối thêm chữ bị cắt ngay sát mép box
-    (box chứa ít chữ hơn text thì cho nối xa hơn); dừng ở dấu mộc, viền khung, chỗ đổi màu nền, box khác."""
+    """Theo chiều đọc: cắt khoảng trống thừa và cụm khác màu mực (dấu mộc, hình vẽ) ở hai đầu box; nối thêm chữ bị
+    cắt ngay sát mép box (box chứa ít chữ hơn text thì cho nối xa hơn); dừng ở dấu mộc, viền khung, chỗ đổi màu nền,
+    box khác."""
     y0, x0, y1, x1 = ink.pixels(item["box"])
     rule = ink.rule(y0, x0, y1, x1)
     if rule is None:
@@ -194,15 +241,62 @@ def fit_box(ink, item, vertical, others):
         mask = ink.mask(rule, start, c0, end, c1) if vertical else ink.mask(rule, c0, start, c1, end)
         return mask.sum(axis=1 if vertical else 0) >= max(1, round(0.01 * across))
 
-    filled = np.nonzero(lines(a0, a1))[0]
+    base = ink.tone(rule, y0, x0, y1, x1)
+    base_paper = ink.paper(rule, y0, x0, y1, x1)
+
+    def same_ink(s, e):
+        area = (s, c0, e, c1) if vertical else (c0, s, c1, e)
+        added, added_paper = ink.tone(rule, *area), ink.paper(rule, *area)
+        if None in (base, added, base_paper, added_paper) or abs(added_paper - base_paper) >= 35:
+            return False
+        redder, deeper = added[0] - base[0], added[1] - base[1]
+        return redder < 8 and deeper < 25 and max(abs(redder), abs(deeper)) < 40
+
+    def text_like(s, e):
+        if not same_ink(s, e):
+            return False
+        mask = ink.mask(rule, s, c0, e, c1) if vertical else ink.mask(rule, c0, s, c1, e)
+        if mask.mean() > 0.6:
+            return False
+        filled = np.nonzero(mask.sum(axis=0 if vertical else 1) >= max(1, 0.1 * (e - s)))[0]
+        if filled.size:
+            blob = mask[:, filled[0]:filled[-1] + 1] if vertical else mask[filled[0]:filled[-1] + 1, :]
+            if 0.6 <= (e - s) / (filled[-1] - filled[0] + 1) <= 1.7 and blob.mean() >= 0.55:
+                return False
+        return True
+
+    inner = lines(a0, a1)
+    filled = np.nonzero(inner)[0]
     if filled.size == 0:
         return item
+    first, last = filled[0], filled[-1] + 1
+    if rule[1] and base is not None:
+        parts = []
+        for a, b in blobs(inner, a1 - a0):
+            if parts and a - parts[-1][1] < 0.15 * across:
+                parts[-1] = (parts[-1][0], b)
+            else:
+                parts.append((a, b))
+        parts = [(a, b) for a, b in parts if b - a >= 0.1 * across]
+        for side in (-1, 0):
+            if len(parts) < 2:
+                break
+            a, b = parts[side]
+            near = parts[side - 1] if side == -1 else parts[1]
+            spaced = (a - near[1]) if side == -1 else (near[0] - b)
+            tone = ink.tone(rule, a0 + a, c0, a0 + b, c1) if vertical else ink.tone(rule, c0, a0 + a, c1, a0 + b)
+            if tone is not None and tone[0] - base[0] >= 20 and b - a <= 1.2 * across and spaced >= 0.15 * across:
+                parts.pop(side)
+                if side == -1:
+                    last = parts[-1][1]
+                else:
+                    first = parts[0][0]
     pad = max(2, round(0.06 * across))
     start, end = a0, a1
-    if filled[0] - pad >= 0.2 * across:
-        start = a0 + filled[0] - pad
-    if (a1 - a0) - (filled[-1] + 1) - pad >= 0.2 * across:
-        end = a0 + filled[-1] + 1 + pad
+    if first - pad >= 0.2 * across:
+        start = a0 + first - pad
+    if (a1 - a0) - last - pad >= 0.2 * across:
+        end = a0 + last + pad
 
     n = len(item["text"])
     trusted = not item.get("check") and n <= 2 * (a1 - a0) / across + 1
@@ -218,27 +312,6 @@ def fit_box(ink, item, vertical, others):
             backward = max(backward, o_a1)
     gap = round((0.6 if need_more else 0.35) * across)
     reach = n * across if need_more else round(1.6 * across)
-    base = ink.tone(rule, y0, x0, y1, x1)
-    base_paper = ink.paper(rule, y0, x0, y1, x1)
-
-    def text_like(s, e):
-        area = (s, c0, e, c1) if vertical else (c0, s, c1, e)
-        added = ink.tone(rule, *area)
-        mask = ink.mask(rule, *area)
-        if base is None or added is None or mask.mean() > 0.6:
-            return False
-        added_paper = ink.paper(rule, *area)
-        if base_paper is None or added_paper is None or abs(added_paper - base_paper) >= 35:
-            return False
-        redder, deeper = added[0] - base[0], added[1] - base[1]
-        if redder >= 8 or deeper >= 25 or max(abs(redder), abs(deeper)) >= 40:
-            return False
-        filled = np.nonzero(mask.sum(axis=0 if vertical else 1) >= max(1, 0.1 * (e - s)))[0]
-        if filled.size:
-            blob = mask[:, filled[0]:filled[-1] + 1] if vertical else mask[filled[0]:filled[-1] + 1, :]
-            if 0.6 <= (e - s) / (filled[-1] - filled[0] + 1) <= 1.7 and blob.mean() >= 0.55:
-                return False
-        return True
 
     def reach_out(origin, line, step):
         last = 0
@@ -458,8 +531,9 @@ def fit_all(ink, items, directions):
 
 
 def refine_boxes(image_path, items):
-    """Chỉnh box theo nét mực, không gọi API: tách box gộp nhiều cột/dòng, nối chữ bị cắt, kéo box về đúng cột,
-    thêm cột bị bỏ sót, cắt khoảng trống. Box bị đổi nhiều so với box của model thì đánh dấu để đọc lại chữ."""
+    """Chỉnh box theo nét mực, không gọi API: tách box gộp nhiều cột/dòng, ghép các đoạn của cùng một cột,
+    nối chữ bị cắt, kéo box về đúng cột, thêm cột bị bỏ sót, cắt khoảng trống.
+    Box bị đổi nhiều so với box của model thì đánh dấu để đọc lại chữ."""
     if not items:
         return items
     ink = Ink(image_path)
@@ -472,6 +546,8 @@ def refine_boxes(image_path, items):
             split.append(part)
             directions.append(vertical)
 
+    if len(items) < 12:
+        split, directions = join_pieces(ink, split, directions)
     split = fit_all(ink, split, directions)
     split = align_lines(ink, split, directions)
     missing = find_missing(ink, split, directions)

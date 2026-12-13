@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw
 import config
 from common import clean_label
 from fb_post import fetch_images, post_from_link, record_url
-from ground_truth import align_caption, box_text, from_pairs, gt_string, process_image, to_json
+from ground_truth import align_caption, box_text, caption_percentage, from_pairs, gt_string, process_image, to_json
 from ocr import default_api, model_name
 
 RESULT_NAME = "result.jsonl"
@@ -164,6 +164,7 @@ def show_result(result, detail):
                 table = pd.DataFrame([{
                     "#": i + 1, "ground_truth": line["text"], "OCR": line.get("ocr", ""),
                     "nguồn chữ": line.get("source") or ("caption" if line.get("from_caption") else "model"),
+                    "% chữ từ caption": line.get("caption_share", ""),
                     "bounding_box": str(line["bounding_box"]),
                 } for i, line in enumerate(lines)])
                 st.markdown("**ground_truth từng dòng**")
@@ -356,6 +357,8 @@ def save_edits(run_dir, results, index, label, text, edited, ocr_items):
         result.pop("ground_truth_text", None)
     if result.get("ground_truth_text") == box_text(result):
         result.pop("ground_truth_text")
+    score = caption_percentage(gt_string(result), result["label"])
+    result.update(percentage=score, verify=score > config.VERIFY_THRESHOLD)
     write_results(run_dir / RESULT_NAME, results)
     return result, realigned
 
@@ -424,7 +427,7 @@ st.sidebar.write(f"API tìm box: **{config.OCR_PROVIDER}** (`{model_name()}`)")
 if not default_api()["key"]:
     st.sidebar.error("Chưa cấu hình API key (file .env hoặc Secrets)")
 st.session_state["refine_with_model"] = st.sidebar.checkbox(
-    "Hỏi model với box khớp một phần caption (tốn thêm lượt gọi API)", value=config.REFINE_WITH_MODEL)
+    "Hỏi model với box khớp gần đúng caption (50–70%, tốn thêm lượt gọi API)", value=config.REFINE_WITH_MODEL)
 st.session_state["post_delay"] = st.sidebar.number_input(
     "Nghỉ giữa các bài (giây)", min_value=0, max_value=60, value=config.POST_DELAY, step=1,
     help="Thời gian chờ giữa hai link / bản ghi liên tiếp, để tránh bị Facebook chặn.")

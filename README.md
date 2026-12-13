@@ -34,9 +34,9 @@ Mở http://localhost:8501.
    - **File .jsonl (định dạng diff.jsonl)**: upload file hoặc dán nội dung. Mỗi dòng:
      `{"post_id": "UzpfSTEw...", "label": "<caption bài viết>", "images": ["https://scontent...jpg", ...]}`
      — file mẫu: `sample/sample_input.jsonl` (3 dòng đầu của file được giao). Chọn khoảng bản ghi.
-2. Bấm **▶️ Chạy Yêu cầu 1** (tối đa 10 link / bản ghi mỗi lần; nghỉ giữa các bài theo ô ở thanh bên, mặc định 5 giây). Mỗi ảnh hiện: ảnh vẽ box `ground_truth`, `percentage`, `verify`, caption gốc, `label`, chuỗi `ground_truth`, bảng `ground_truth` từng dòng (chữ model đọc, nguồn chữ: caption / caption + model / một phần caption / model), bản ghi JSON.
-3. Tab **🏷️ Xem / sửa kết quả**: bảng tổng hợp các lần chạy, tải `result.jsonl` / CSV, sửa `label`, chuỗi `ground_truth` và chữ từng box rồi lưu (để nguyên ô `ground_truth` thì chuỗi tự nối lại từ chữ các box; sửa `label` thì dóng lại caption vào box, tính lại `percentage` / `verify`, không gọi API).
-4. Thanh bên: model đang dùng, bật/tắt hỏi model với box khớp một phần caption, số giây nghỉ giữa các bài.
+2. Bấm **▶️ Chạy Yêu cầu 1** (tối đa 10 link / bản ghi mỗi lần; nghỉ giữa các bài theo ô ở thanh bên, mặc định 5 giây). Mỗi ảnh hiện: ảnh vẽ box `ground_truth`, `percentage`, `verify`, caption gốc, `label`, chuỗi `ground_truth`, bảng `ground_truth` từng dòng (chữ model đọc, nguồn chữ: caption / caption + model / model, % chữ từ caption), bản ghi JSON.
+3. Tab **🏷️ Xem / sửa kết quả**: bảng tổng hợp các lần chạy, tải `result.jsonl` / CSV, sửa `label`, chuỗi `ground_truth` và chữ từng box rồi lưu (để nguyên ô `ground_truth` thì chuỗi tự nối lại từ chữ các box; sửa `label` thì dóng lại caption vào box; lưu xong luôn tính lại `percentage` / `verify` theo `label` và chuỗi `ground_truth` mới, không gọi API).
+4. Thanh bên: model đang dùng, bật/tắt hỏi model với box khớp gần đúng caption, số giây nghỉ giữa các bài.
 
 Mỗi bài chỉ lấy **ảnh đầu tiên**.
 
@@ -65,13 +65,14 @@ Thứ tự trường theo mẫu của đề: `ground_truth` xuất hiện 2 lầ
 3. **Label sạch** (`label`): caption chỉ giữ chữ Hán–Nôm (bỏ emoji, dấu câu, Latin, tiếng Việt, số).
 4. **Tìm box** (một model, mặc định Qwen `qwen3-vl-plus`): mỗi cột (chữ dọc, phải → trái) / dòng (chữ ngang) một box + chữ đọc được; prompt theo các quy tắc trong code tham khảo (box sát chữ, không lấy hoạ tiết, không gộp/tách cột). Kết quả gọi API được cache trong `data/ocr/`.
    **Bỏ dấu mộc** (`seals.py`): box có màu đỏ đặc, hoặc nét gần như toàn màu đỏ trong khi chữ ở các box khác không đỏ, được coi là dấu mộc và bỏ đi.
-5. **Dóng caption vào box** (`ground_truth.py`) — ưu tiên chữ caption nhưng không tin tuyệt đối:
-   - Tách caption gốc thành từng câu (theo xuống dòng và dấu câu), lọc chữ Hán từng câu.
-   - Mỗi box so với từng câu / vài câu liền nhau, hoặc một đoạn bất kỳ của caption; độ giống = số chữ trùng đúng thứ tự (sau khi quy về giản thể) / số chữ của đoạn dài hơn.
-   - **3 mức**: độ giống ≥ `CAPTION_THRESHOLD` (mặc định 85%) → box lấy **nguyên đoạn caption** (kể cả chỗ model đọc khác); từ `MIX_THRESHOLD` (50%, ít nhất 2 chữ trùng) đến dưới 85% → **một phần caption**: chữ trùng lấy theo caption, chữ khác giữ chữ model; thấp hơn → giữ chữ model đọc (lạc khoản, chữ ký, caption diễn giải hoặc không liên quan). Box chứa cả câu trong caption lẫn lạc khoản → phần khớp xử lý như trên, phần còn lại giữ chữ model.
-   - Mỗi đoạn caption chỉ gán cho một box, ưu tiên theo thứ tự đọc; box lấy nguyên caption mà còn thiếu tối đa 2 chữ ở đầu/cuối câu (model bỏ sót) thì lấp vào, trừ khi các chữ này giống chữ của một box khác.
-   - Tuỳ chọn (tắt mặc định): box ở mức một phần caption thì gửi ảnh kèm 2 phương án (chữ model / chữ caption) cho model chọn; model chọn caption → lấy nguyên đoạn caption.
-6. **percentage** = số chữ lấy từ caption đặt vào box (mức nguyên caption: cả đoạn; mức một phần: chữ trùng) / số chữ label sạch × 100. **verify** = `percentage > 90`. Box lấy từ model.
+5. **Dóng caption vào box** (`ground_truth.py`) — ưu tiên chữ caption nhưng không tự thêm chữ mà model không đọc ra:
+   - Tách caption thành từng câu (theo xuống dòng và dấu câu), chỉ giữ chữ Hán; khi so sánh không phân biệt phồn thể / giản thể.
+   - **Khớp cả đoạn**: mỗi box được dóng với caption (khớp +2, đọc sai −1, thừa/thiếu −1,5) để tìm đoạn caption giống nhất. Đoạn được tin khi trùng ≥ 3 chữ và giống ≥ 70% (box 2 chữ: khớp trọn cả box, giống ≥ 85%) → phần khớp lấy **nguyên đoạn caption** (sửa cả chữ model đọc sai); chữ ngoài đoạn khớp (vd lạc khoản) giữ chữ model. Mỗi đoạn caption chỉ gán cho một box, ưu tiên theo thứ tự đọc.
+   - Đoạn chỉ giống 50–70%: nếu bật hỏi model (`REFINE_WITH_MODEL`) thì gửi ảnh kèm 2 phương án (chữ model / chữ caption) cho model chọn, chọn caption thì nhận; không bật thì bỏ.
+   - **Cứu box hàng xóm**: box chưa khớp nằm ngay cạnh box đã khớp, phần còn lại của cùng câu caption chưa ai dùng, dài đúng bằng số chữ model đọc và trùng ít nhất 1 chữ (≥ 40%) → lấy phần đó (vd model đọc 盛迫 cạnh 利誘 → 威迫).
+   - **Từng chữ**: chữ còn lại (box không khớp cả đoạn, phần ngoài đoạn khớp) trùng một chữ caption chưa dùng thì lấy theo mặt chữ caption (vd 壺 → 壶 nếu caption viết 壶); mỗi chữ caption chỉ dùng một lần.
+   - Nguồn chữ từng box tính theo kết quả cuối: `caption` (mọi chữ lấy từ caption) / `caption + model` (một phần) / `model` (không chữ nào); kèm % chữ từ caption của box.
+6. **percentage** = số chữ của chuỗi `ground_truth` có trong caption (label sạch; mỗi chữ caption chỉ tính một lần, không phân biệt phồn thể / giản thể) / số chữ của `ground_truth` × 100. **verify** = `percentage > 90`. Box lấy từ model.
 
 ## 6. Cấu trúc
 
@@ -84,6 +85,7 @@ src/
 ├── fb_post.py       đọc bài viết, lấy ảnh qua url bài viết
 ├── ocr.py           gọi Qwen / Gemini tìm box, cache
 ├── seals.py         bỏ box dấu mộc
+├── boxes.py         chỉnh box theo nét mực (tách/ghép cột, kéo về đúng cột, thêm cột bị sót, cắt khoảng trống, nối chữ bị cắt)
 └── ground_truth.py  dóng caption vào box, percentage, verify, ground_truth cho một ảnh
 sample/sample_input.jsonl   input mẫu
 requirements.txt, .env.example
@@ -96,9 +98,7 @@ requirements.txt, .env.example
 | `OCR_PROVIDER` | `qwen` (mặc định) hoặc `gemini` |
 | `DASHSCOPE_API_KEY`, `QWEN_MODEL` | key Alibaba Model Studio (Singapore), model Qwen (mặc định `qwen3-vl-plus`) |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | key và model Gemini |
-| `CAPTION_THRESHOLD` | độ giống tối thiểu để box lấy nguyên chữ caption (mặc định 0.85) |
-| `MIX_THRESHOLD` | độ giống tối thiểu để box lấy một phần chữ caption (mặc định 0.5) |
-| `REFINE_WITH_MODEL` | `1` = mặc định bật ô hỏi model với box khớp một phần caption (mặc định 0) |
+| `REFINE_WITH_MODEL` | `1` = mặc định bật ô hỏi model với box khớp gần đúng caption (50–70%, mặc định 0) |
 | `APP_PASSWORD` | mật khẩu vào web (để trống = không cần) |
 | `MAX_POSTS` | số link / bản ghi tối đa mỗi lần chạy (mặc định 10) |
 | `POST_DELAY` | số giây nghỉ giữa các bài mặc định ở thanh bên (5) |

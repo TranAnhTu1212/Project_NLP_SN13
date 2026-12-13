@@ -1,10 +1,11 @@
 import json
 import re
 import unicodedata
+from collections import Counter
 
 from PIL import Image
 
-from common import clean_label, normalize
+from common import clean_label, normalize, normalize_char
 from config import REFINE_WITH_MODEL, VERIFY_THRESHOLD
 from ocr import choose_text, detect_lines
 
@@ -206,70 +207,39 @@ def assign_non_overlapping(options):
     return picked
 
 
-def resolve_neighbors_and_gaps(picked, spans, target, label, items, ask):
-    """Bước 3 gọn và an toàn:
-    3a. Khôi phục box hàng xóm chưa khớp nếu nằm sát box đã khớp trong cùng câu caption (vd: 盛迫/盛道 cạnh 利誘).
-    3b. Chỉ lấp kẽ hở 1-2 chữ KẸP GIỮA hai box ĐÃ KHỚP liên tiếp (không bao giờ nuốt chữ sang box khác).
-    """
+def rescue_neighbors(picked, spans, target, items):
+    """Box chưa khớp nằm sát một box đã khớp chắc chắn (model đọc sai phần lớn, vd 盛迫 cạnh 利誘 -> 威迫):
+    phần còn lại của cùng câu caption chưa ai dùng, dài ĐÚNG bằng số chữ model đọc và trùng ít nhất 1 chữ (>= 40%)
+    thì lấy phần đó. Không thêm, không bớt chữ so với model."""
     owner = {pos for m in picked.values() for pos in range(m.c_start, m.c_end)}
-    asked = set()
-
-    # 3a. Khôi phục box hàng xóm bị OCR đọc sai (cùng câu caption, độ dài gần bằng box OCR)
     for i, item in enumerate(items):
         if i in picked or not item["text"]:
             continue
-        ocr_norm = normalize(item["text"])
-        ocr_len = len(ocr_norm)
-        cand_span = None
-
-        if (i + 1) in picked and picked[i + 1].level == "full":
-            nxt = picked[i + 1]
+        ocr = normalize(item["text"])
+        span = None
+        nxt, prv = picked.get(i + 1), picked.get(i - 1)
+        if nxt and nxt.level == "full":
             first, _ = sentence_bounds(spans, nxt.c_start, nxt.c_end)
-            if first < nxt.c_start and all(p not in owner for p in range(first, nxt.c_start)):
-                if abs((nxt.c_start - first) - ocr_len) <= 1:
-                    cand_span = (first, nxt.c_start)
-
-        if cand_span is None and (i - 1) in picked and picked[i - 1].level == "full":
-            prv = picked[i - 1]
+            span = (first, nxt.c_start)
+        if (not span or span[1] - span[0] != len(ocr)) and prv and prv.level == "full":
             _, last = sentence_bounds(spans, prv.c_start, prv.c_end)
-            if prv.c_end < last and all(p not in owner for p in range(prv.c_end, last)):
-                if abs((last - prv.c_end) - ocr_len) <= 1:
-                    cand_span = (prv.c_end, last)
+            span = (prv.c_end, last)
+        if not span or span[1] - span[0] != len(ocr) or any(pos in owner for pos in range(*span)):
+            continue
+        hits = lcs_len(ocr, target[span[0]:span[1]])
+        if hits >= 1 and hits / len(ocr) >= 0.4:
+            picked[i] = Match(0, len(ocr), span[0], span[1], hits, "full")
+            owner.update(range(*span))
 
-        if not cand_span:
-            continue
-        s, e = cand_span
-        hits = lcs_len(ocr_norm, target[s:e])
-        # Đã khớp ít nhất 1 chữ trong cùng câu liền kề (vd: 盛迫 vs 威迫) -> tự động sửa luôn
-        if hits >= 1 and hits / max(ocr_len, e - s) >= 0.4:
-            picked[i] = Match(0, ocr_len, s, e, hits, "full")
-            owner.update(range(s, e))
-        # Khớp 0 chữ (vd: 盛道 vs 威迫) -> chỉ thay khi model xác nhận trên ảnh crop
-        elif ask and ask(item["box"], item["text"], label[s:e]) == "B":
-            picked[i] = Match(0, ocr_len, s, e, e - s, "full")
-            owner.update(range(s, e))
-            asked.add(i)
 
-    # 3b. Chỉ lấp kẽ hở nhỏ (1-2 chữ) kẹp giữa hai box ĐÃ KHỚP liên tiếp
-    for i in range(len(items) - 1):
-        if i not in picked or (i + 1) not in picked:
-            continue
-        left_m, right_m = picked[i], picked[i + 1]
-        if left_m.level != "full" or right_m.level != "full":
-            continue
-        gap_s, gap_e = left_m.c_end, right_m.c_start
-        if not (0 < gap_e - gap_s <= 2) or any(p in owner for p in range(gap_s, gap_e)):
-            continue
-        _, left_sent_end = sentence_bounds(spans, left_m.c_start, left_m.c_end)
-        right_sent_start, _ = sentence_bounds(spans, right_m.c_start, right_m.c_end)
-        if gap_e <= left_sent_end and left_m.o_end == len(items[i]["text"]):
-            left_m.c_end = gap_e
-            owner.update(range(gap_s, gap_e))
-        elif gap_s >= right_sent_start and right_m.o_start == 0:
-            right_m.c_start = gap_s
-            owner.update(range(gap_s, gap_e))
-
-    return asked
+def caption_percentage(ground_truth, label):
+    """Tỉ lệ chữ của ground_truth có trong caption (label sạch), mỗi chữ caption chỉ tính một lần;
+    không phân biệt phồn thể / giản thể."""
+    gt = normalize(clean_label(ground_truth))
+    if not gt:
+        return 0.0
+    found = sum((Counter(gt) & Counter(normalize(clean_label(label)))).values())
+    return round(found / len(gt) * 100, 2)
 
 
 def align_caption(items, caption, ask=None):
@@ -281,42 +251,58 @@ def align_caption(items, caption, ask=None):
     options = [find_candidates(normalize(it["text"]), target, spans, len(items)) for it in items]
     picked = assign_non_overlapping(options)
 
-    # Xác minh các box ở ngưỡng trung bình ("check") nếu bật refine_with_model
-    asked = set()
+    # Bước 2: Xác minh các box ở ngưỡng trung bình ("check") nếu bật refine_with_model, không thì bỏ
     for i, m in list(picked.items()):
         if m.level != "check":
             continue
         if ask and ask(items[i]["box"], items[i]["text"][m.o_start:m.o_end], label[m.c_start:m.c_end]) == "B":
             m.level = "full"
-            asked.add(i)
         else:
             del picked[i]
 
-    # Bước 2 & 3: Khôi phục box hàng xóm và lấp kẽ hở kẹp giữa hai box đã khớp
-    asked |= resolve_neighbors_and_gaps(picked, spans, target, label, items, ask)
+    # Bước 3: Cứu box hàng xóm bị model đọc sai (chỉ thay đúng số chữ model đã đọc)
+    rescue_neighbors(picked, spans, target, items)
 
-    # Tạo ground_truth từng dòng và tính percentage
-    lines, used = [], 0
+    # Bước 4: Phần chữ chưa khớp cả đoạn: chữ nào trùng một chữ caption chưa dùng thì lấy theo mặt chữ caption
+    owner = {pos for m in picked.values() for pos in range(m.c_start, m.c_end)}
+    free = {}
+    for pos, ch in enumerate(target):
+        if pos not in owner:
+            free.setdefault(ch, []).append(pos)
+    cursor = [0]
+
+    def take(text):
+        out, got = [], 0
+        for ch in text:
+            spots = free.get(normalize_char(ch))
+            if not spots:
+                out.append(ch)
+                continue
+            pos = next((p for p in spots if p >= cursor[0]), spots[0])
+            spots.remove(pos)
+            cursor[0] = pos + 1
+            out.append(label[pos])
+            got += 1
+        return "".join(out), got
+
+    # Tạo ground_truth từng dòng; nguồn chữ theo kết quả: toàn bộ chữ từ caption / một phần / không chữ nào
+    lines = []
     for i, item in enumerate(items):
         ocr = item["text"]
         m = picked.get(i)
         if m is None:
-            text, source, sim = ocr, "model", 0
+            text, taken = take(ocr)
         else:
-            part = label[m.c_start:m.c_end]
-            text = ocr[:m.o_start] + part + ocr[m.o_end:]
-            if i in asked:
-                source = "caption (model chọn)"
-            elif (m.o_start, m.o_end) == (0, len(ocr)):
-                source = "caption"
-            else:
-                source = "caption + model"
-            used += len(part)
-            sim = round(m.similarity * 100)
-        lines.append({"text": text, "bounding_box": item["box"], "ocr": ocr, "source": source, "similarity": sim})
+            head, from_head = take(ocr[:m.o_start])
+            cursor[0] = m.c_end
+            tail, from_tail = take(ocr[m.o_end:])
+            text = head + label[m.c_start:m.c_end] + tail
+            taken = from_head + (m.c_end - m.c_start) + from_tail
+        source = "caption" if text and taken == len(text) else ("caption + model" if taken else "model")
+        share = round(taken / len(text) * 100) if text else 0
+        lines.append({"text": text, "bounding_box": item["box"], "ocr": ocr, "source": source, "caption_share": share})
 
-    total_gt = sum(len(line["text"]) for line in lines)
-    score = round(min(used / total_gt * 100, 100.0), 2) if total_gt else 0.0
+    score = caption_percentage("".join(line["text"] for line in lines), label)
     return lines, score
 
 
