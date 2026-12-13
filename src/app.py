@@ -1,8 +1,10 @@
 import ast
 import hmac
+import html
 import json
 import re
 import time
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 
@@ -11,7 +13,7 @@ import streamlit as st
 from PIL import Image, ImageDraw
 
 import config
-from common import clean_label
+from common import clean_label, is_han
 from fb_post import fetch_images, post_from_link, record_url
 from ground_truth import align_caption, box_text, caption_percentage, from_pairs, gt_string, process_image, to_json
 from ocr import default_api, model_name
@@ -137,6 +139,62 @@ def draw_boxes(path, boxes, color):
     return image
 
 
+GREEN = "#1f9d55"
+
+
+def line_mask(line):
+    """Chuỗi 1/0 đánh dấu chữ nào của dòng lấy từ caption (bản ghi cũ không có thì suy từ nguồn chữ)."""
+    mask = line.get("caption_mask")
+    if isinstance(mask, str) and len(mask) == len(line["text"]):
+        return mask
+    whole = line.get("source") == "caption" or line.get("from_caption") is True
+    return ("1" if whole else "0") * len(line["text"])
+
+
+def colored(text, mask):
+    """Chữ lấy từ caption tô xanh, chữ còn lại giữ nguyên."""
+    parts, start = [], 0
+    while start < len(text):
+        end = start
+        while end < len(text) and mask[end] == mask[start]:
+            end += 1
+        piece = html.escape(text[start:end])
+        parts.append(f'<span style="color:{GREEN};font-weight:600">{piece}</span>' if mask[start] == "1" else piece)
+        start = end
+    return "".join(parts)
+
+
+def colored_caption(text, used):
+    """Tô xanh các chữ của caption (hoặc label) đã được lấy vào ground_truth; used = vị trí trong label sạch."""
+    parts, index = [], 0
+    for ch in unicodedata.normalize("NFC", text or ""):
+        piece = html.escape(ch)
+        if is_han(ch):
+            if index in used:
+                piece = f'<span style="color:{GREEN};font-weight:600">{piece}</span>'
+            index += 1
+        parts.append(piece)
+    return "".join(parts)
+
+
+def text_box(content):
+    return (f'<div style="padding:0.6em 0.9em;border-radius:6px;background:rgba(128,128,128,0.08);'
+            f'white-space:pre-wrap;word-break:break-all">{content}</div>')
+
+
+def colored_table(lines):
+    cell = "padding:4px 8px;border-bottom:1px solid rgba(128,128,128,0.25);text-align:left;vertical-align:top"
+    head = "".join(f'<th style="{cell}">{name}</th>'
+                   for name in ("#", "ground_truth", "OCR", "nguồn chữ", "bounding_box"))
+    rows = "".join(
+        f'<tr><td style="{cell}">{i + 1}</td><td style="{cell}">{colored(line["text"], line_mask(line))}</td>'
+        f'<td style="{cell}">{html.escape(line.get("ocr", ""))}</td>'
+        f'<td style="{cell}">{html.escape(line.get("source") or "model")}</td>'
+        f'<td style="{cell}">{html.escape(str(line["bounding_box"]))}</td></tr>'
+        for i, line in enumerate(lines))
+    return f'<table style="width:100%;border-collapse:collapse;font-size:0.9em"><tr>{head}</tr>{rows}</table>'
+
+
 def show_result(result, detail):
     with st.container(border=True):
         verify = "✅ verify = true" if result["verify"] else "⚠️ verify = false"
@@ -153,22 +211,26 @@ def show_result(result, detail):
             c1.metric("percentage", f"{result['percentage']}%")
             c2.metric("verify", "true" if result["verify"] else "false")
             st.caption(verify + f" (ngưỡng > {config.VERIFY_THRESHOLD}%)")
+            lines = [line for line in detail.get("lines", []) if line.get("text")]
+            used = {pos for line in lines for pos in line.get("caption_pos", [])}
+            caption = detail.get("caption", "")
             st.markdown("**Caption gốc**")
-            st.text(detail.get("caption", "") or "(trống)")
+            if caption and clean_label(caption) == result["label"]:
+                st.markdown(text_box(colored_caption(caption, used)), unsafe_allow_html=True)
+            else:
+                st.text(caption or "(trống)")
             st.markdown("**label** (caption chỉ giữ chữ Hán–Nôm)")
-            st.code(result["label"] or "(trống)", language=None)
+            st.markdown(text_box(colored_caption(result["label"], used) or "(trống)"), unsafe_allow_html=True)
             st.markdown("**ground_truth**")
-            st.code(gt_string(result) or "(trống)", language=None)
-            lines = detail.get("lines", [])
+            shown = gt_string(result)
+            if lines and shown == "".join(line["text"] for line in lines):
+                text = colored(shown, "".join(line_mask(line) for line in lines))
+            else:
+                text = html.escape(shown or "(trống)")
+            st.markdown(text_box(text), unsafe_allow_html=True)
             if lines:
-                table = pd.DataFrame([{
-                    "#": i + 1, "ground_truth": line["text"], "OCR": line.get("ocr", ""),
-                    "nguồn chữ": line.get("source") or ("caption" if line.get("from_caption") else "model"),
-                    "chữ từ caption": line.get("caption_chars", ""),
-                    "bounding_box": str(line["bounding_box"]),
-                } for i, line in enumerate(lines)])
                 st.markdown("**ground_truth từng dòng**")
-                st.dataframe(table, hide_index=True, width="stretch")
+                st.markdown(colored_table(lines), unsafe_allow_html=True)
             with st.expander("Bản ghi JSON (định dạng Yêu cầu 1)"):
                 st.code(to_json(result, indent=2), language="json")
 

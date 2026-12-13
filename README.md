@@ -34,7 +34,7 @@ Mở http://localhost:8501.
    - **File .jsonl (định dạng diff.jsonl)**: upload file hoặc dán nội dung. Mỗi dòng:
      `{"post_id": "UzpfSTEw...", "label": "<caption bài viết>", "images": ["https://scontent...jpg", ...]}`
      — file mẫu: `sample/sample_input.jsonl` (3 dòng đầu của file được giao). Chọn khoảng bản ghi.
-2. Bấm **▶️ Chạy Yêu cầu 1** (tối đa 10 link / bản ghi mỗi lần; nghỉ giữa các bài theo ô ở thanh bên, mặc định 5 giây). Mỗi ảnh hiện: ảnh vẽ box `ground_truth`, `percentage`, `verify`, caption gốc, `label`, chuỗi `ground_truth`, bảng `ground_truth` từng dòng (chữ model đọc, nguồn chữ: caption / caption + model / model, các chữ lấy từ caption), bản ghi JSON.
+2. Bấm **▶️ Chạy Yêu cầu 1** (tối đa 10 link / bản ghi mỗi lần; nghỉ giữa các bài theo ô ở thanh bên, mặc định 5 giây). Mỗi ảnh hiện: ảnh vẽ box `ground_truth`, `percentage`, `verify`, caption gốc, `label`, chuỗi `ground_truth`, bảng `ground_truth` từng dòng (chữ model đọc, nguồn chữ: caption / caption + model / model; chữ lấy từ caption tô xanh), bản ghi JSON.
 3. Tab **🏷️ Xem / sửa kết quả**: bảng tổng hợp các lần chạy, tải `result.jsonl` / CSV, sửa `label`, chuỗi `ground_truth` và chữ từng box rồi lưu (để nguyên ô `ground_truth` thì chuỗi tự nối lại từ chữ các box; sửa `label` thì dóng lại caption vào box; lưu xong luôn tính lại `percentage` / `verify` theo `label` và chuỗi `ground_truth` mới, không gọi API).
 4. Thanh bên: model đang dùng, bật/tắt hỏi model với box khớp gần đúng caption, số giây nghỉ giữa các bài.
 
@@ -71,7 +71,7 @@ Thứ tự trường theo mẫu của đề: `ground_truth` xuất hiện 2 lầ
    - Đoạn chỉ giống 50–70%: nếu bật hỏi model (`REFINE_WITH_MODEL`) thì gửi ảnh kèm 2 phương án (chữ model / chữ caption) cho model chọn, chọn caption thì nhận; không bật thì bỏ.
    - **Cứu box hàng xóm**: box chưa khớp nằm ngay cạnh box đã khớp, phần còn lại của cùng câu caption chưa ai dùng, dài đúng bằng số chữ model đọc và trùng ít nhất 1 chữ (≥ 40%) → lấy phần đó (vd model đọc 盛迫 cạnh 利誘 → 威迫).
    - **Từng chữ**: chữ còn lại (box không khớp cả đoạn, phần ngoài đoạn khớp) trùng một chữ caption chưa dùng thì lấy theo mặt chữ caption (vd 壺 → 壶 nếu caption viết 壶); mỗi chữ caption chỉ dùng một lần.
-   - Nguồn chữ từng box tính theo kết quả cuối: `caption` (mọi chữ lấy từ caption) / `caption + model` (một phần) / `model` (không chữ nào); kèm các chữ của box lấy từ caption.
+   - Nguồn chữ từng box tính theo kết quả cuối: `caption` (mọi chữ lấy từ caption) / `caption + model` (một phần) / `model` (không chữ nào); chữ lấy từ caption được tô xanh trên web.
 6. **percentage** = số chữ của chuỗi `ground_truth` có trong caption (label sạch; mỗi chữ caption chỉ tính một lần, không phân biệt phồn thể / giản thể) / số chữ của `ground_truth` × 100. **verify** = `percentage > 90`. Box lấy từ model.
 
 ## 6. Cấu trúc

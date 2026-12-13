@@ -272,18 +272,20 @@ def align_caption(items, caption, ask=None):
     cursor = [0]
 
     def take(text):
-        out, picked_chars = [], []
+        out, mask, used = [], [], []
         for ch in text:
             spots = free.get(normalize_char(ch))
             if not spots:
                 out.append(ch)
+                mask.append("0")
                 continue
             pos = next((p for p in spots if p >= cursor[0]), spots[0])
             spots.remove(pos)
             cursor[0] = pos + 1
             out.append(label[pos])
-            picked_chars.append(label[pos])
-        return "".join(out), "".join(picked_chars)
+            mask.append("1")
+            used.append(pos)
+        return "".join(out), "".join(mask), used
 
     # Tạo ground_truth từng dòng; nguồn chữ theo kết quả: toàn bộ chữ từ caption / một phần / không chữ nào
     lines = []
@@ -291,19 +293,20 @@ def align_caption(items, caption, ask=None):
         ocr = item["text"]
         m = picked.get(i)
         if m is None:
-            text, from_caption = take(ocr)
+            text, mask, used = take(ocr)
         else:
-            head, from_head = take(ocr[:m.o_start])
+            head, head_mask, head_used = take(ocr[:m.o_start])
             cursor[0] = m.c_end
-            tail, from_tail = take(ocr[m.o_end:])
+            tail, tail_mask, tail_used = take(ocr[m.o_end:])
             text = head + label[m.c_start:m.c_end] + tail
-            from_caption = from_head + label[m.c_start:m.c_end] + from_tail
-        if text and len(from_caption) == len(text):
+            mask = head_mask + "1" * (m.c_end - m.c_start) + tail_mask
+            used = head_used + list(range(m.c_start, m.c_end)) + tail_used
+        if text and "0" not in mask:
             source = "caption"
         else:
-            source = "caption + model" if from_caption else "model"
-        lines.append({"text": text, "bounding_box": item["box"], "ocr": ocr, "source": source,
-                      "caption_chars": from_caption})
+            source = "caption + model" if "1" in mask else "model"
+        lines.append({"text": text, "bounding_box": item["box"], "ocr": ocr, "source": source, "caption_mask": mask,
+                      "caption_pos": used})
 
     score = caption_percentage("".join(line["text"] for line in lines), label)
     return lines, score
