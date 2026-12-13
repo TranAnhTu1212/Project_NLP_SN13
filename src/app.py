@@ -164,7 +164,7 @@ def show_result(result, detail):
                 table = pd.DataFrame([{
                     "#": i + 1, "ground_truth": line["text"], "OCR": line.get("ocr", ""),
                     "nguồn chữ": line.get("source") or ("caption" if line.get("from_caption") else "model"),
-                    "% chữ từ caption": line.get("caption_share", ""),
+                    "chữ từ caption": line.get("caption_chars", ""),
                     "bounding_box": str(line["bounding_box"]),
                 } for i, line in enumerate(lines)])
                 st.markdown("**ground_truth từng dòng**")

@@ -272,7 +272,7 @@ def align_caption(items, caption, ask=None):
     cursor = [0]
 
     def take(text):
-        out, got = [], 0
+        out, picked_chars = [], []
         for ch in text:
             spots = free.get(normalize_char(ch))
             if not spots:
@@ -282,8 +282,8 @@ def align_caption(items, caption, ask=None):
             spots.remove(pos)
             cursor[0] = pos + 1
             out.append(label[pos])
-            got += 1
-        return "".join(out), got
+            picked_chars.append(label[pos])
+        return "".join(out), "".join(picked_chars)
 
     # Tạo ground_truth từng dòng; nguồn chữ theo kết quả: toàn bộ chữ từ caption / một phần / không chữ nào
     lines = []
@@ -291,16 +291,19 @@ def align_caption(items, caption, ask=None):
         ocr = item["text"]
         m = picked.get(i)
         if m is None:
-            text, taken = take(ocr)
+            text, from_caption = take(ocr)
         else:
             head, from_head = take(ocr[:m.o_start])
             cursor[0] = m.c_end
             tail, from_tail = take(ocr[m.o_end:])
             text = head + label[m.c_start:m.c_end] + tail
-            taken = from_head + (m.c_end - m.c_start) + from_tail
-        source = "caption" if text and taken == len(text) else ("caption + model" if taken else "model")
-        share = round(taken / len(text) * 100) if text else 0
-        lines.append({"text": text, "bounding_box": item["box"], "ocr": ocr, "source": source, "caption_share": share})
+            from_caption = from_head + label[m.c_start:m.c_end] + from_tail
+        if text and len(from_caption) == len(text):
+            source = "caption"
+        else:
+            source = "caption + model" if from_caption else "model"
+        lines.append({"text": text, "bounding_box": item["box"], "ocr": ocr, "source": source,
+                      "caption_chars": from_caption})
 
     score = caption_percentage("".join(line["text"] for line in lines), label)
     return lines, score
